@@ -1,0 +1,109 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: verify
+        run: mvn -B verify
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: surefire-reports
+          path: target/surefire-reports/
+          retention-days: 7
+
+  behaviour:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: start it
+        run: make run
+
+      - name: the wsdl is served
+        run: |
+          curl -sf localhost:8084/ws/inventory.wsdl | grep -q "wsdl:definitions"
+
+      # The table in the README. Every one of these arrives from the SOAP side
+      # as HTTP 500 with a fault body, so a regression that collapses them back
+      # into one status code turns this red.
+      - name: four failures, four status codes
+        run: |
+          code() { curl -s -o /dev/null -w '%{http_code}' "localhost:8084$1"; }
+          test "$(code /api/products/SKU-1001)"  = 200
+          test "$(code /api/products/SKU-1003)"  = 200
+          test "$(code /api/products/SKU-9999)"  = 404
+          test "$(code /api/products/lower-case)" = 400
+          test "$(code /api/products/SKU-BOOM)"  = 502
+          echo "200 200 404 400 502"
+
+      - name: a vendor that goes quiet returns rather than hanging
+        run: |
+          start=$(date +%s)
+          code=$(curl -s -o /dev/null -w '%{http_code}' localhost:8084/api/products/SKU-SLOW)
+          elapsed=$(( $(date +%s) - start ))
+          echo "HTTP ${code} after ${elapsed}s"
+          test "${code}" = 504
+          # Three attempts of a 3s timeout plus backoff. One un-timed-out call
+          # would be 8s and would never come back on its own.
+          test "${elapsed}" -lt 15
+
+      - name: enough failures open the breaker
+        run: |
+          for _ in $(seq 1 5); do
+            curl -s -o /dev/null localhost:8084/api/products/SKU-BOOM
+          done
+          curl -sf localhost:8084/actuator/circuitbreakers | tee /tmp/cb.json
+          grep -q '"state":"OPEN"' /tmp/cb.json
+
+      - name: an external entity does not get to read the filesystem
+        run: |
+          body=$(curl -s -X POST localhost:8084/ws \
+            -H 'Content-Type: text/xml' -H 'SOAPAction: ""' \
+            --data-binary @- <<'XML'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE foo [ <!ENTITY xxe SYSTEM "file:///etc/passwd"> ]>
+          <soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">
+            <soap:Body>
+              <getProductRequest xmlns="http://keerthi.com/inventory">
+                <sku>&xxe;</sku>
+              </getProductRequest>
+            </soap:Body>
+          </soap:Envelope>
+          XML
+          )
+          echo "${body}"
+          # grep -v would pass on any line that does not match. This fails
+          # if the file contents appear anywhere in the response.
+          ! echo "${body}" | grep -q "root:"
+
+      - name: the container runs as a non-root user
+        run: test "$(docker compose exec -T app id -u)" = "10001"
+
+      - name: logs on failure
+        if: failure()
+        run: docker compose logs
