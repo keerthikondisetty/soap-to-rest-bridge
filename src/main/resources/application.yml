@@ -1,0 +1,72 @@
+spring:
+  application:
+    name: bridge
+
+server:
+  port: 8080
+  shutdown: graceful
+
+inventory:
+  # The vendor. It happens to be this same application, on /ws, so the repo
+  # runs without an account somewhere. Point it at a real endpoint and nothing
+  # in the client changes.
+  url: ${INVENTORY_URL:http://localhost:8080/ws}
+
+  # Both non-zero, and both shorter than the caller's patience.
+  #
+  # The default for a WebServiceTemplate is zero, which means wait forever. A
+  # vendor that accepts the connection and then goes quiet will hold one
+  # request thread per call until there are none left, and your service is down
+  # because of an outage in somebody else's.
+  connect-timeout: 2s
+  read-timeout: 3s
+
+resilience4j:
+  retry:
+    instances:
+      inventory:
+        max-attempts: 3
+        wait-duration: 200ms
+        # Exponential, because three retries 200ms apart against an overloaded
+        # system is just more load at the worst possible moment.
+        enable-exponential-backoff: true
+        exponential-backoff-multiplier: 2
+        # Only these. A retry on ProductNotFoundException is three calls to be
+        # told the same no, and IllegalArgumentException means the request was
+        # wrong and will stay wrong.
+        retry-exceptions:
+          - com.keerthi.bridge.client.InventoryUnavailableException
+          - com.keerthi.bridge.client.InventoryTimeoutException
+
+  circuitbreaker:
+    instances:
+      inventory:
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: 10
+        # Ten, not two. A breaker that opens on the first couple of failures
+        # trips on ordinary noise, and a breaker that trips on noise gets
+        # disabled by whoever is on call at 3am.
+        minimum-number-of-calls: 10
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 10s
+        permitted-number-of-calls-in-half-open-state: 3
+        automatic-transition-from-open-to-half-open-enabled: true
+        # The breaker must not count business answers as failures. Without
+        # this, a burst of requests for products that do not exist opens the
+        # breaker and takes out the ones that do.
+        ignore-exceptions:
+          - com.keerthi.bridge.client.ProductNotFoundException
+          - java.lang.IllegalArgumentException
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,circuitbreakers
+  health:
+    circuitbreakers:
+      enabled: true
+
+logging:
+  level:
+    com.keerthi.bridge: info
