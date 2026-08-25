@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:tns="http://keerthi.com/inventory"
+           targetNamespace="http://keerthi.com/inventory"
+           elementFormDefault="qualified">
+
+  <!--
+    Contract first. This file is the contract and the Java classes are
+    generated from it at build time, which is the right way round for an
+    integration: the vendor owns the schema and you do not get to change it by
+    renaming a field.
+
+    Generating a WSDL from annotated Java classes instead means the contract
+    changes whenever somebody refactors, and the first anyone hears about it is
+    when the other side stops parsing your messages.
+  -->
+
+  <xs:element name="getProductRequest">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="sku" type="tns:Sku"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="getProductResponse">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="sku" type="tns:Sku"/>
+        <xs:element name="name" type="xs:string"/>
+        <xs:element name="availableQuantity" type="xs:int"/>
+        <xs:element name="priceCents" type="xs:int"/>
+        <xs:element name="warehouse" type="xs:string"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+
+  <!--
+    The schema does the validation. A sku that does not match this pattern is
+    rejected by the XML parser before any of my code runs, which is a stronger
+    guarantee than a null check in a service method and one that both sides
+    can see.
+  -->
+  <xs:simpleType name="Sku">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="SKU-[A-Z0-9-]{1,20}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+</xs:schema>
